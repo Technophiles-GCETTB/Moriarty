@@ -91,7 +91,7 @@ export async function handleGetPptScores(req, res) {
     FROM ppt_submissions p
     INNER JOIN teams t ON t.id = p.team_id
     LEFT JOIN judge_scores js ON js.submission_id = p.id
-    GROUP BY p.id, t.id
+    GROUP BY p.id
     ORDER BY avg_score DESC, p.submitted_at ASC
   `;
 
@@ -115,11 +115,9 @@ export async function handleGetPptScores(req, res) {
   }
 
   const { page, limit, offset } = parsePagination(req.query, 25, 100);
-  const safeLimit = Math.max(1, Math.floor(limit));
-  const safeOffset = Math.max(0, Math.floor(offset));
   const [countRows, rows] = await Promise.all([
     query(`SELECT COUNT(*) AS total FROM ppt_submissions`),
-    query(`${baseSql} LIMIT ${safeLimit} OFFSET ${safeOffset}`),
+    query(`${baseSql} LIMIT ? OFFSET ?`, [limit, offset]),
   ]);
 
   const total = Number(countRows[0]?.total || 0);

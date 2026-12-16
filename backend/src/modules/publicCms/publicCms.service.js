@@ -277,9 +277,6 @@ export async function getPublicFaqs({ page, limit, category, search }) {
 
   const whereSql = whereClauses.join(' AND ');
 
-  const safeLimit = Math.max(1, Math.floor(Number(limit) || 10));
-  const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
-
   const [countRows, itemRows, categoryRows] = await Promise.all([
     query(`SELECT COUNT(*) AS total FROM faqs f WHERE ${whereSql}`, params),
     query(
@@ -289,8 +286,8 @@ export async function getPublicFaqs({ page, limit, category, search }) {
        INNER JOIN faq_categories c ON c.id = f.category_id
        WHERE ${whereSql}
        ORDER BY c.sort_order ASC, f.sort_order ASC, f.id ASC
-       LIMIT ${safeLimit} OFFSET ${safeOffset}`,
-      params
+       LIMIT ? OFFSET ?`,
+      [...params, limit, offset]
     ),
     query(
       `SELECT id, label, title, sort_order

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, X, Download, Mail, Eye, Search } from "lucide-react";
+import { Check, X, Download, Mail, Eye, Search, ChevronLeft, ChevronRight, ExternalLink } from "lucide-react";
 import { api } from "@/lib/apiClient";
 import { downloadCsv } from "@/lib/textFormat";
 import Modal from "@/components/ui/Modal";
@@ -10,7 +10,10 @@ export default function RegistrationsPanel() {
   const toast = useToast();
   const [rows, setRows] = useState([]);
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState("createdAt");
+  const [paymentStatus, setPaymentStatus] = useState("");
+  const [sortBy, setSortBy] = useState("created_desc");
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [inspectRow, setInspectRow] = useState(null);
   const [rejectRow, setRejectRow] = useState(null);
@@ -20,24 +23,55 @@ export default function RegistrationsPanel() {
     setLoading(true);
     try {
       const res = await api.get("/admin/registrations", {
-        query: { search: search.trim(), sortBy },
+        query: { q: search.trim(), paymentStatus, sort: sortBy, page, limit: 25 },
       });
       setRows(res?.items || (Array.isArray(res) ? res : []));
+      setTotalPages(Math.max(1, res?.totalPages || res?.meta?.totalPages || 1));
     } catch (err) {
       toast.error(err.message || "Could not load registrations.");
     } finally {
       setLoading(false);
     }
-  }, [search, sortBy, toast]);
+  }, [search, paymentStatus, sortBy, page, toast]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  const handleInspect = async (row) => {
+    setInspectRow(row);
+    try {
+      const detail = await api.get(`/admin/registrations/${row.id}`);
+      if (detail) {
+        setInspectRow({
+          ...row,
+          ...(detail.team || {}),
+          members: detail.members || [],
+        });
+      }
+    } catch {
+      // Keep summary row open if detail fetch fails
+    }
+  };
+
   const handleVerify = async (row) => {
     try {
-      await api.post(`/admin/registrations/${row.id}/verify`, {});
+      await api.patch(`/admin/registrations/${row.id}/verify`, {
+        decision: "APPROVED",
+      });
       toast.success(`Verified payment for ${row.teamName || row.name}`);
+      if (inspectRow?.id === row.id) {
+        setInspectRow((prev) =>
+          prev
+            ? {
+                ...prev,
+                paymentStatus: "APPROVED",
+                stageStatus: prev.stageStatus === "ONBOARDING" ? "REGISTERED" : prev.stageStatus,
+                rejectionReason: null,
+              }
+            : prev
+        );
+      }
       load();
     } catch (err) {
       toast.error(err.message || "Verification failed.");
@@ -48,10 +82,17 @@ export default function RegistrationsPanel() {
     e.preventDefault();
     if (!rejectRow) return;
     try {
-      await api.post(`/admin/registrations/${rejectRow.id}/reject`, {
-        reason: rejectReason.trim() || "Payment proof could not be verified.",
+      const reason = rejectReason.trim() || "Payment proof could not be verified.";
+      await api.patch(`/admin/registrations/${rejectRow.id}/verify`, {
+        decision: "REJECTED",
+        rejectionReason: reason,
       });
       toast.success("Payment rejected and participant notified.");
+      if (inspectRow?.id === rejectRow.id) {
+        setInspectRow((prev) =>
+          prev ? { ...prev, paymentStatus: "REJECTED", stageStatus: "ONBOARDING", rejectionReason: reason } : prev
+        );
+      }
       setRejectRow(null);
       setRejectReason("");
       load();
@@ -86,6 +127,9 @@ export default function RegistrationsPanel() {
     );
   };
 
+  const inspectProofUrl =
+    inspectRow?.paymentProofUrl || inspectRow?.paymentScreenshotUrl || inspectRow?.screenshotUrl || null;
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -101,19 +145,39 @@ export default function RegistrationsPanel() {
           <input
             type="search"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder="Search by team name, leader, or UTR..."
             className="w-full rounded-sm border border-chalk/20 bg-ink py-2 pl-9 pr-3 text-sm text-chalk"
           />
         </div>
         <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
+          value={paymentStatus}
+          onChange={(e) => {
+            setPaymentStatus(e.target.value);
+            setPage(1);
+          }}
           className="rounded-sm border border-chalk/20 bg-ink px-3 py-2 text-sm text-chalk"
         >
-          <option value="createdAt">Sort: Latest</option>
-          <option value="name">Sort: Name</option>
-          <option value="utr">Sort: UTR</option>
+          <option value="">All Payment Statuses</option>
+          <option value="PENDING_VERIFICATION">Pending Verification</option>
+          <option value="APPROVED">Approved</option>
+          <option value="REJECTED">Rejected</option>
+          <option value="UNPAID">Unpaid</option>
+        </select>
+        <select
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value);
+            setPage(1);
+          }}
+          className="rounded-sm border border-chalk/20 bg-ink px-3 py-2 text-sm text-chalk"
+        >
+          <option value="created_desc">Sort: Latest</option>
+          <option value="name_asc">Sort: Name</option>
+          <option value="utr_asc">Sort: UTR</option>
         </select>
       </div>
 
@@ -151,7 +215,7 @@ export default function RegistrationsPanel() {
                   </td>
                   <td className="px-4 py-3">
                     <span className="rounded-sm border border-chalk/20 px-2 py-0.5 font-display uppercase text-tape">
-                      {r.paymentStatus || "PENDING"}
+                      {r.paymentStatus || "UNPAID"}
                     </span>
                   </td>
                   <td className="px-4 py-3">
@@ -159,7 +223,7 @@ export default function RegistrationsPanel() {
                       <button
                         type="button"
                         title="Inspect proof"
-                        onClick={() => setInspectRow(r)}
+                        onClick={() => handleInspect(r)}
                         className="rounded-sm border border-chalk/20 p-1.5 text-chalk hover:border-tape"
                       >
                         <Eye className="size-3.5" />
@@ -167,16 +231,18 @@ export default function RegistrationsPanel() {
                       <button
                         type="button"
                         title="Verify payment"
+                        disabled={r.paymentStatus === "UNPAID"}
                         onClick={() => handleVerify(r)}
-                        className="rounded-sm border border-emerald-500/50 bg-emerald-950/40 p-1.5 text-emerald-300 hover:bg-emerald-900/50"
+                        className="rounded-sm border border-emerald-500/50 bg-emerald-950/40 p-1.5 text-emerald-300 hover:bg-emerald-900/50 disabled:opacity-35"
                       >
                         <Check className="size-3.5" />
                       </button>
                       <button
                         type="button"
                         title="Reject payment"
+                        disabled={r.paymentStatus === "UNPAID"}
                         onClick={() => setRejectRow(r)}
-                        className="rounded-sm border border-evidence/60 bg-evidence/20 p-1.5 text-evidence-glow"
+                        className="rounded-sm border border-evidence/60 bg-evidence/20 p-1.5 text-evidence-glow disabled:opacity-35"
                       >
                         <X className="size-3.5" />
                       </button>
@@ -197,19 +263,91 @@ export default function RegistrationsPanel() {
         </table>
       </div>
 
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center gap-4">
+          <button type="button" disabled={page <= 1} onClick={() => setPage((p) => p - 1)} className="inline-flex items-center gap-1 rounded-sm border border-chalk/20 px-3 py-1 text-xs disabled:opacity-40">
+            <ChevronLeft className="size-4" /> Prev
+          </button>
+          <span className="font-display text-xs text-muted">Page {page} of {totalPages}</span>
+          <button type="button" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)} className="inline-flex items-center gap-1 rounded-sm border border-chalk/20 px-3 py-1 text-xs disabled:opacity-40">
+            Next <ChevronRight className="size-4" />
+          </button>
+        </div>
+      )}
+
       <Modal open={Boolean(inspectRow)} onClose={() => setInspectRow(null)} title="Payment Proof Details">
         {inspectRow && (
-          <div className="space-y-3 text-sm">
-            <p><strong>Team:</strong> {inspectRow.teamName || inspectRow.name}</p>
-            <p><strong>UTR:</strong> {inspectRow.utr || "—"}</p>
-            <p><strong>Account Holder:</strong> {inspectRow.accountHolderName || "—"}</p>
-            <p><strong>Amount:</strong> ₹{inspectRow.amount || "—"}</p>
-            {inspectRow.screenshotUrl && (
-              <img
-                src={inspectRow.screenshotUrl}
-                alt="Payment screenshot"
-                className="max-h-80 w-full rounded-sm border border-chalk/15 object-contain"
-              />
+          <div className="max-h-[75vh] space-y-3 overflow-y-auto pr-1 text-sm">
+            <div className="grid gap-1.5 rounded-sm border border-chalk/10 bg-ink p-3 text-xs sm:grid-cols-2">
+              <p className="text-muted">Team: <strong className="text-chalk">{inspectRow.teamName || inspectRow.name} ({inspectRow.teamCode || "—"})</strong></p>
+              <p className="text-muted">Track & Stage: <strong className="text-chalk">{inspectRow.track} · {inspectRow.stageStatus}</strong></p>
+              <p className="text-muted">UTR: <strong className="font-mono text-chalk">{inspectRow.utr || inspectRow.utrNumber || "—"}</strong></p>
+              <p className="text-muted">Account Holder: <strong className="text-chalk">{inspectRow.accountHolderName || inspectRow.payerAccountHolderName || "—"}</strong></p>
+              <p className="text-muted">Amount: <strong className="text-tape">₹{inspectRow.amount ?? inspectRow.amountExpectedInr ?? "—"}</strong></p>
+              <p className="text-muted">Status: <strong className="text-tape">{inspectRow.paymentStatus || "UNPAID"}</strong></p>
+            </div>
+
+            {inspectRow.rejectionReason && (
+              <p className="rounded-sm border border-evidence/40 bg-evidence/15 p-2.5 text-xs text-evidence-glow">
+                <strong>Rejection Reason:</strong> {inspectRow.rejectionReason}
+              </p>
+            )}
+
+            {Array.isArray(inspectRow.members) && inspectRow.members.length > 0 && (
+              <div className="rounded-sm border border-chalk/10 bg-ink p-3 text-xs">
+                <p className="mb-1.5 font-display uppercase text-tape">Team Members ({inspectRow.members.length})</p>
+                <ul className="space-y-1 text-muted">
+                  {inspectRow.members.map((m) => (
+                    <li key={m.userId || m.id || m.email}>
+                      <span className="text-chalk">{m.fullName || m.email}</span> ({m.memberRole || (m.isLeader ? "LEADER" : "MEMBER")}) · {m.college || "—"}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {inspectProofUrl ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-display uppercase text-muted">Payment Screenshot</span>
+                  <a
+                    href={inspectProofUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-tape hover:underline"
+                  >
+                    Open Full Image <ExternalLink className="size-3" />
+                  </a>
+                </div>
+                <img
+                  src={inspectProofUrl}
+                  alt="Payment screenshot"
+                  className="max-h-80 w-full rounded-sm border border-chalk/15 bg-ink object-contain"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-muted">No payment screenshot uploaded yet.</p>
+            )}
+
+            {inspectRow.paymentStatus !== "UNPAID" && (
+              <div className="flex flex-wrap justify-end gap-2 border-t border-chalk/10 pt-3">
+                {inspectRow.paymentStatus !== "APPROVED" && (
+                  <button
+                    type="button"
+                    onClick={() => handleVerify(inspectRow)}
+                    className={buttonClasses("primary", "gap-1.5 text-xs")}
+                  >
+                    <Check className="size-3.5" /> Approve & Verify Team
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRejectRow(inspectRow)}
+                  className={buttonClasses("ghost", "gap-1.5 border-evidence/50 text-xs text-evidence-glow")}
+                >
+                  <X className="size-3.5" /> Reject Payment
+                </button>
+              </div>
             )}
           </div>
         )}
