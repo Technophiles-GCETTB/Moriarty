@@ -1,5 +1,5 @@
 import ErrorBoundary from "@/components/ErrorBoundary";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { BootstrapProvider } from "@/context/BootstrapContext";
@@ -29,18 +29,124 @@ const JudgeDashboard = lazy(() => import("@/modules/judgePortal/JudgeDashboard")
 const AdminShell = lazy(() => import("@/modules/adminDashboard/AdminShell"));
 const SuperAdminShell = lazy(() => import("@/modules/superAdminDashboard/SuperAdminShell"));
 
-function ScrollToTop() {
+const HOME_SCROLL_KEY = "moriarty_home_scroll_y";
+
+function readSavedHomeScroll() {
+  try {
+    const raw = window.sessionStorage.getItem(HOME_SCROLL_KEY);
+    const num = Number(raw);
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveHomeScroll(y) {
+  try {
+    window.sessionStorage.setItem(HOME_SCROLL_KEY, String(Math.max(0, Math.round(y))));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function ScrollManager() {
   const { pathname, hash } = useLocation();
+  const isRestoringRef = useRef(false);
+
+  // Disable native browser scrollRestoration so mobile & desktop browsers don't override our exact restore
   useEffect(() => {
-    if (hash) {
-      const el = document.querySelector(hash);
-      if (el) {
-        el.scrollIntoView({ behavior: "smooth" });
-        return;
-      }
+    if ("scrollRestoration" in window.history) {
+      window.history.scrollRestoration = "manual";
     }
-    window.scrollTo(0, 0);
+  }, []);
+
+  // Continuously save scroll position while user is on the main landing page
+  useEffect(() => {
+    if (pathname !== "/") return;
+
+    const onScroll = () => {
+      if (isRestoringRef.current) return;
+      if (document.documentElement.dataset.heroIntro === "playing") return;
+      if (document.body.style.overflow === "hidden") return;
+      saveHomeScroll(window.scrollY);
+    };
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [pathname]);
+
+  // Restore scroll position when returning to "/", scroll to hash if provided, or top for subpages
+  useEffect(() => {
+    if (pathname !== "/") {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      return;
+    }
+
+    if (hash) {
+      let attempts = 0;
+      let rafId = 0;
+      const scrollToHash = () => {
+        const el = document.querySelector(hash);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth" });
+          return;
+        }
+        if (attempts < 10) {
+          attempts += 1;
+          rafId = window.requestAnimationFrame(scrollToHash);
+        }
+      };
+      rafId = window.requestAnimationFrame(scrollToHash);
+      return () => window.cancelAnimationFrame(rafId);
+    }
+
+    const savedY = readSavedHomeScroll();
+    if (savedY <= 0) {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      return;
+    }
+
+    isRestoringRef.current = true;
+    let cancelled = false;
+    let userInteracted = false;
+
+    const onUserInteract = () => {
+      userInteracted = true;
+      isRestoringRef.current = false;
+    };
+
+    window.addEventListener("wheel", onUserInteract, { passive: true, once: true });
+    window.addEventListener("touchstart", onUserInteract, { passive: true, once: true });
+
+    const applyScroll = () => {
+      if (cancelled || userInteracted) return;
+      window.scrollTo({ top: savedY, left: 0, behavior: "instant" });
+    };
+
+    const raf1 = window.requestAnimationFrame(() => {
+      applyScroll();
+      window.requestAnimationFrame(applyScroll);
+    });
+
+    const t1 = window.setTimeout(applyScroll, 120);
+    const t2 = window.setTimeout(() => {
+      applyScroll();
+      isRestoringRef.current = false;
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      isRestoringRef.current = false;
+      window.cancelAnimationFrame(raf1);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener("wheel", onUserInteract);
+      window.removeEventListener("touchstart", onUserInteract);
+    };
   }, [pathname, hash]);
+
   return null;
 }
 
@@ -51,7 +157,7 @@ export default function App() {
         <ToastProvider>
           <AuthProvider>
             <BootstrapProvider>
-              <ScrollToTop />
+              <ScrollManager />
               <Suspense fallback={<div className="min-h-screen bg-[#0c0c0e]" />}>
                 <Routes>
                   <Route path="/" element={<Landing />} />
